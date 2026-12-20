@@ -6,44 +6,47 @@ echo "   DEP Enrollment Fix"
 echo "==============================="
 echo ""
 
-# Skip volumes that are NOT the real system disk
-SKIP_VOLS="macOS Base System|Recovery|Preboot|VM|Update"
+# Mount the data volume — this is where /var/db/ actually lives
+# On a booted system it's firmlinked transparently, but in Recovery
+# it's a separate APFS volume called "Macintosh HD - Data".
+echo "Mounting data volume..."
+diskutil mount "Macintosh HD - Data" 2>/dev/null && echo "  Mounted: Macintosh HD - Data" || true
+diskutil mount "Macintosh HD" 2>/dev/null && echo "  Mounted: Macintosh HD" || true
+echo ""
 
-# Try to mount the data volume in case it isn't mounted yet
-diskutil mount "Macintosh HD - Data" 2>/dev/null || true
-diskutil mount "Macintosh HD" 2>/dev/null || true
-
+# Look for the settings directory on the Data volume first
 SETTINGS=""
-
-# First pass: look for volumes with actual DEP record files (strongest signal)
-for vol in /Volumes/*; do
-    volname="$(basename "$vol")"
-    if echo "$volname" | grep -qE "$SKIP_VOLS"; then
-        continue
-    fi
-    candidate="$vol/var/db/ConfigurationProfiles/Settings"
+for volname in "Macintosh HD - Data" "Macintosh HD"; do
+    candidate="/Volumes/$volname/var/db/ConfigurationProfiles/Settings"
     if [ -d "$candidate" ]; then
-        # Prefer a volume that actually has DEP cache files
-        for f in .cloudConfigHasActivationRecord .cloudConfigRecordFound; do
-            if [ -e "$candidate/$f" ]; then
-                SETTINGS="$candidate"
-                break 2
-            fi
-        done
-        # Otherwise remember it as a fallback
-        if [ -z "$SETTINGS" ]; then
-            SETTINGS="$candidate"
-        fi
+        SETTINGS="$candidate"
+        break
     fi
 done
 
+# Fallback: scan all volumes except Recovery/Base System
 if [ -z "$SETTINGS" ]; then
-    echo "ERROR: Could not find ConfigurationProfiles/Settings on any system volume."
+    for vol in /Volumes/*; do
+        volname="$(basename "$vol")"
+        case "$volname" in
+            "macOS Base System"|"Recovery"|"Preboot"|"VM"|"Update") continue ;;
+        esac
+        candidate="$vol/var/db/ConfigurationProfiles/Settings"
+        if [ -d "$candidate" ]; then
+            SETTINGS="$candidate"
+            break
+        fi
+    done
+fi
+
+if [ -z "$SETTINGS" ]; then
+    echo "ERROR: Could not find ConfigurationProfiles/Settings."
     echo ""
     echo "Mounted volumes:"
     ls /Volumes/
     echo ""
-    echo "Try:"
+    echo "Try manually:"
+    echo '  diskutil list'
     echo '  diskutil mount "Macintosh HD - Data"'
     echo "then run this script again."
     exit 1
@@ -51,15 +54,19 @@ fi
 
 echo "Found settings at: $SETTINGS"
 echo ""
+echo "Current contents:"
+ls -la "$SETTINGS/"
+echo ""
 
 # Files to remove (cached DEP records that trigger the enrollment nag)
 DELETE_FILES=(
     ".cloudConfigHasActivationRecord"
     ".cloudConfigRecordFound"
     ".cloudConfigTimerCheck"
+    ".deviceConfigurationBits"
+    ".profilesDEPTimerCheck"
     "com.apple.mdm.depnag.plist"
     "com.apple.mdm.prelogin.plist"
-    ".deviceConfigurationBits"
 )
 
 echo "--- Removing cached DEP records ---"
@@ -78,16 +85,12 @@ echo ""
 
 if [ "$deleted" -eq 0 ]; then
     echo "WARNING: No DEP cache files were found to delete."
-    echo "This volume may not be your main system disk."
-    echo ""
-    echo "Current volume contents:"
-    ls -la "$SETTINGS/"
+    echo "This may not be the right volume."
     echo ""
     echo "All mounted volumes:"
     ls /Volumes/
     echo ""
-    echo "If your system disk has a different name, mount it and retry."
-    echo ""
+    exit 1
 fi
 
 # Create marker files that tell macOS "no DEP record here"
@@ -117,13 +120,14 @@ else
 fi
 
 echo ""
-if [ "$PASS" = true ] && [ "$deleted" -gt 0 ]; then
+echo "Remaining contents:"
+ls -la "$SETTINGS/"
+echo ""
+
+if [ "$PASS" = true ]; then
     echo "SUCCESS — $deleted DEP record(s) cleared."
     echo ""
     echo "Type 'reboot' to restart."
-elif [ "$PASS" = true ] && [ "$deleted" -eq 0 ]; then
-    echo "PARTIAL — Markers created but no DEP files were found to delete."
-    echo "Check the WARNING above. You may need to mount a different volume."
 else
     echo "FAILED — check errors above."
 fi
