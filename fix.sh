@@ -1,64 +1,75 @@
 #!/bin/bash
-set -euo pipefail
 
 echo "==============================="
 echo "   DEP Enrollment Fix"
 echo "==============================="
 echo ""
 
-# Mount the data volume — this is where /var/db/ actually lives
-# On a booted system it's firmlinked transparently, but in Recovery
-# it's a separate APFS volume called "Macintosh HD - Data".
-echo "Mounting data volume..."
-diskutil mount "Macintosh HD - Data" 2>/dev/null && echo "  Mounted: Macintosh HD - Data" || true
-diskutil mount "Macintosh HD" 2>/dev/null && echo "  Mounted: Macintosh HD" || true
+# Step 1: Mount the data volume (where /var/db/ actually lives)
+echo "--- Mounting volumes ---"
+diskutil mount "Macintosh HD - Data" 2>/dev/null && echo "  Mounted: Macintosh HD - Data" || echo "  Macintosh HD - Data: already mounted or not found"
+diskutil mount "Macintosh HD" 2>/dev/null && echo "  Mounted: Macintosh HD" || echo "  Macintosh HD: already mounted or not found"
 echo ""
 
-# Look for the settings directory on the Data volume first
+echo "Mounted volumes:"
+ls /Volumes/
+echo ""
+
+# Step 2: Find the settings directory
+# On macOS, /var is a symlink to /private/var. On the raw APFS data
+# volume in Recovery Mode, the symlink may not exist, so we check both.
 SETTINGS=""
-for volname in "Macintosh HD - Data" "Macintosh HD"; do
-    candidate="/Volumes/$volname/var/db/ConfigurationProfiles/Settings"
-    if [ -d "$candidate" ]; then
-        SETTINGS="$candidate"
-        break
-    fi
+SEARCH_VOLS=("Macintosh HD - Data" "Macintosh HD")
+
+# Also add any other volumes (excluding known non-system ones)
+for vol in /Volumes/*; do
+    volname="$(basename "$vol")"
+    case "$volname" in
+        "macOS Base System"|"Recovery"|"Preboot"|"VM"|"Update"|"Macintosh HD"|"Macintosh HD - Data") continue ;;
+    esac
+    SEARCH_VOLS+=("$volname")
 done
 
-# Fallback: scan all volumes except Recovery/Base System
-if [ -z "$SETTINGS" ]; then
-    for vol in /Volumes/*; do
-        volname="$(basename "$vol")"
-        case "$volname" in
-            "macOS Base System"|"Recovery"|"Preboot"|"VM"|"Update") continue ;;
-        esac
-        candidate="$vol/var/db/ConfigurationProfiles/Settings"
+for volname in "${SEARCH_VOLS[@]}"; do
+    for varpath in "private/var" "var"; do
+        candidate="/Volumes/$volname/$varpath/db/ConfigurationProfiles/Settings"
         if [ -d "$candidate" ]; then
-            SETTINGS="$candidate"
-            break
+            # Prefer a volume that has actual DEP cache files
+            for probe in .cloudConfigHasActivationRecord .cloudConfigRecordFound com.apple.mdm.depnag.plist; do
+                if [ -e "$candidate/$probe" ]; then
+                    SETTINGS="$candidate"
+                    echo "Found DEP records at: $SETTINGS"
+                    break 3
+                fi
+            done
+            # Remember as fallback if it has the directory but no DEP files
+            if [ -z "$SETTINGS" ]; then
+                SETTINGS="$candidate"
+            fi
         fi
     done
-fi
+done
 
 if [ -z "$SETTINGS" ]; then
-    echo "ERROR: Could not find ConfigurationProfiles/Settings."
+    echo "ERROR: Could not find ConfigurationProfiles/Settings on any volume."
     echo ""
-    echo "Mounted volumes:"
-    ls /Volumes/
+    echo "This can happen if:"
+    echo "  - FileVault is on and the disk is locked (run: diskutil apfs list)"
+    echo "  - The volume has a non-standard name"
     echo ""
-    echo "Try manually:"
-    echo '  diskutil list'
-    echo '  diskutil mount "Macintosh HD - Data"'
-    echo "then run this script again."
+    echo "Try: diskutil apfs unlockVolume 'Macintosh HD - Data'"
+    echo "Then run this script again."
     exit 1
 fi
 
-echo "Found settings at: $SETTINGS"
 echo ""
-echo "Current contents:"
-ls -la "$SETTINGS/"
+echo "Using: $SETTINGS"
+echo ""
+echo "Contents before:"
+ls -la "$SETTINGS/" 2>/dev/null || echo "  (could not list)"
 echo ""
 
-# Files to remove (cached DEP records that trigger the enrollment nag)
+# Step 3: Delete cached DEP records
 DELETE_FILES=(
     ".cloudConfigHasActivationRecord"
     ".cloudConfigRecordFound"
@@ -71,43 +82,53 @@ DELETE_FILES=(
 
 echo "--- Removing cached DEP records ---"
 deleted=0
+failed=0
 for f in "${DELETE_FILES[@]}"; do
     target="$SETTINGS/$f"
     if [ -e "$target" ]; then
-        rm -f "$target"
-        echo "  Deleted: $f"
-        deleted=$((deleted + 1))
+        if rm -f "$target" 2>/dev/null; then
+            echo "  Deleted: $f"
+            deleted=$((deleted + 1))
+        else
+            echo "  FAILED to delete: $f (permission denied)"
+            failed=$((failed + 1))
+        fi
     else
-        echo "  Not found (OK): $f"
+        echo "  Not present: $f"
     fi
 done
 echo ""
 
+if [ "$failed" -gt 0 ]; then
+    echo "ERROR: $failed file(s) could not be deleted."
+    echo "Make sure you are running this from Recovery Mode terminal."
+    exit 1
+fi
+
 if [ "$deleted" -eq 0 ]; then
-    echo "WARNING: No DEP cache files were found to delete."
-    echo "This may not be the right volume."
+    echo "WARNING: No DEP cache files were found on this volume."
+    echo "This is probably the wrong volume."
     echo ""
     echo "All mounted volumes:"
     ls /Volumes/
     echo ""
+    echo "Try mounting a different volume and run again."
     exit 1
 fi
 
-# Create marker files that tell macOS "no DEP record here"
+# Step 4: Create marker files
 echo "--- Creating marker files ---"
-touch "$SETTINGS/.cloudConfigProfileInstalled"
-echo "  Created: .cloudConfigProfileInstalled"
-touch "$SETTINGS/.cloudConfigRecordNotFound"
-echo "  Created: .cloudConfigRecordNotFound"
+touch "$SETTINGS/.cloudConfigProfileInstalled" && echo "  Created: .cloudConfigProfileInstalled" || echo "  FAILED: .cloudConfigProfileInstalled"
+touch "$SETTINGS/.cloudConfigRecordNotFound" && echo "  Created: .cloudConfigRecordNotFound" || echo "  FAILED: .cloudConfigRecordNotFound"
 echo ""
 
-# Verify
+# Step 5: Verify
 echo "--- Verification ---"
 PASS=true
 
 for f in "${DELETE_FILES[@]}"; do
     if [ -e "$SETTINGS/$f" ]; then
-        echo "  FAIL: $f still exists"
+        echo "  FAIL: $f still exists!"
         PASS=false
     fi
 done
@@ -115,19 +136,23 @@ done
 if [ -e "$SETTINGS/.cloudConfigProfileInstalled" ] && [ -e "$SETTINGS/.cloudConfigRecordNotFound" ]; then
     echo "  OK: Marker files in place"
 else
-    echo "  FAIL: Marker files missing"
+    echo "  FAIL: Marker files not created"
     PASS=false
 fi
 
 echo ""
-echo "Remaining contents:"
-ls -la "$SETTINGS/"
+echo "Contents after:"
+ls -la "$SETTINGS/" 2>/dev/null || echo "  (could not list)"
 echo ""
 
 if [ "$PASS" = true ]; then
-    echo "SUCCESS — $deleted DEP record(s) cleared."
+    echo "==============================="
+    echo "  SUCCESS — $deleted DEP record(s) cleared"
+    echo "==============================="
     echo ""
     echo "Type 'reboot' to restart."
 else
-    echo "FAILED — check errors above."
+    echo "==============================="
+    echo "  FAILED — see errors above"
+    echo "==============================="
 fi
