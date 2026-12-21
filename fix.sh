@@ -3,6 +3,11 @@
 # Unlocks FileVault, finds the correct Data volume, clears DEP records,
 # and locks replacement files with chflags schg (system immutable).
 #
+# SIP's restricted flag on /var/db/ConfigurationProfiles/ prevents regular
+# root processes from changing file flags. schg is set here in Recovery Mode
+# where SIP is relaxed. On the live OS, only Apple's entitled daemons or
+# Recovery Mode can clear it — and those daemons don't try.
+#
 # curl -sL https://raw.githubusercontent.com/heshhm/fix-dep/main/fix.sh | bash
 
 echo ""
@@ -109,6 +114,7 @@ LOCK_EMPTY=(
     .cloudConfigRecordFound
     .cloudConfigHasActivationRecord
     .cloudConfigTimerCheck
+    .cloudConfigProfileObtained
     .profilesDEPTimerCheck
 )
 
@@ -211,13 +217,9 @@ if [ "$locked" -ge "$expected" ] && [ "$record_size" = "0" ] && [ "$has_pi" = "y
     echo "==============================="
     echo ""
     echo "  $locked files locked with system immutable flag (schg)"
-    echo "  .cloudConfigRecordFound -> empty + locked (no enrollment URL)"
-    echo "  .cloudConfigProfileInstalled -> locked (system thinks enrolled)"
-    echo "  .cloudConfigRecordNotFound -> locked (system thinks no record)"
-    echo "  Timer files locked empty (no check-in schedule)"
-    echo "  depnag/prelogin deleted (will recreate as Disabled=true)"
-    echo ""
-    echo "  macOS daemons CANNOT overwrite or remove locked files."
+    echo "  SIP's restricted flag on this directory prevents regular root"
+    echo "  processes from changing file flags on the live OS."
+    echo "  Only Recovery Mode or entitled Apple daemons could clear them."
     echo ""
     echo "  Type 'reboot' to restart."
 elif [ "$fail" -eq 0 ]; then
