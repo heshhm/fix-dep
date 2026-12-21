@@ -7,8 +7,9 @@ echo ""
 
 # Step 1: Mount the data volume (where /var/db/ actually lives)
 echo "--- Mounting volumes ---"
-diskutil mount "Macintosh HD - Data" 2>/dev/null && echo "  Mounted: Macintosh HD - Data" || echo "  Macintosh HD - Data: already mounted or not found"
-diskutil mount "Macintosh HD" 2>/dev/null && echo "  Mounted: Macintosh HD" || echo "  Macintosh HD: already mounted or not found"
+diskutil mount "Macintosh HD - Data" 2>/dev/null && echo "  Mounted: Macintosh HD - Data" || true
+diskutil mount "Data" 2>/dev/null && echo "  Mounted: Data" || true
+diskutil mount "Macintosh HD" 2>/dev/null && echo "  Mounted: Macintosh HD" || true
 echo ""
 
 echo "Mounted volumes:"
@@ -19,13 +20,13 @@ echo ""
 # On macOS, /var is a symlink to /private/var. On the raw APFS data
 # volume in Recovery Mode, the symlink may not exist, so we check both.
 SETTINGS=""
-SEARCH_VOLS=("Macintosh HD - Data" "Macintosh HD")
+SEARCH_VOLS=("Macintosh HD - Data" "Data" "Macintosh HD")
 
 # Also add any other volumes (excluding known non-system ones)
 for vol in /Volumes/*; do
     volname="$(basename "$vol")"
     case "$volname" in
-        "macOS Base System"|"Recovery"|"Preboot"|"VM"|"Update"|"Macintosh HD"|"Macintosh HD - Data") continue ;;
+        "macOS Base System"|"Recovery"|"Preboot"|"VM"|"Update"|"Macintosh HD"|"Macintosh HD - Data"|"Data"|".fseventsd") continue ;;
     esac
     SEARCH_VOLS+=("$volname")
 done
@@ -57,7 +58,10 @@ if [ -z "$SETTINGS" ]; then
     echo "  - FileVault is on and the disk is locked (run: diskutil apfs list)"
     echo "  - The volume has a non-standard name"
     echo ""
-    echo "Try: diskutil apfs unlockVolume 'Macintosh HD - Data'"
+    echo "Try unlocking the Data volume first:"
+    echo "  diskutil apfs unlockVolume disk3s5"
+    echo "  (enter your Mac login password when prompted)"
+    echo ""
     echo "Then run this script again."
     exit 1
 fi
